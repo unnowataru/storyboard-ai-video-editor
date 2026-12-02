@@ -1,13 +1,6 @@
 ---
 name: storyboard-revise
-description: >-
-  人が DaVinci Resolve のタイムラインに打ったマーカーを読み
-  (scripts/read_markers.py)、マーカーの名前とメモに書かれた修正の指示を構成表 (JSON) に反映し、sb2resolve.py
-  で新しいタイムラインに組んで、人がプレビューする流れ。「Resolve
-  にマーカーを打った」「マーカーのとおりに直して」「タイムラインを組み直して」と言われたときに使う。構成表の書式は
-  docs/storyboard.md、Resolve の API の動きは docs/scripting-api.md。
-metadata:
-  disable-model-invocation: true
+description: 人が DaVinci Resolve のタイムラインに打ったマーカーを読み (scripts/read_markers.py)、マーカーの名前とメモに書かれた修正の指示を構成表 (JSON) に反映し、sb2resolve.py で新しいタイムラインに組んで、人がプレビューする流れ。「Resolve にマーカーを打った」「マーカーのとおりに直して」「タイムラインを組み直して」と言われたときに使う。構成表の書式は docs/storyboard.md、Resolve の API の動きは docs/scripting-api.md。
 ---
 
 # storyboard-revise
