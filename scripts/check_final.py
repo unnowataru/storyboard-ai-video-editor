@@ -269,7 +269,9 @@ def _focus_expect(sb, r, fo, src, n, speed, size, fps, reader):
                   "width": float(bd["width"])}
         if auto:
             border["auto"] = auto   # 素材の明るさで決めた色 (組む側と同じ関数)
-    return {"box": [f["x"], f["y"], f["w"], f["h"]], "keys": sorted(keys.items()),
+    extra = [[b["x"], b["y"], b["w"], b["h"]] for b in
+             (C.source_to_timeline(dict(b), *size, sb) for b in f.get("extra") or [])]
+    return {"box": [f["x"], f["y"], f["w"], f["h"]], "keys": sorted(keys.items()), "extra": extra,
             "dim": float(f["dim"]), "border": border,
             "ramp_frames": C.appear_keys(*C.appear_frames(fo, sb["focus"], "seconds", fps))}
 
@@ -564,8 +566,23 @@ def _live(checks, row, item, tools, out, expected):
     return [t for t, c in conn if c]
 
 
+def _zoom_at(z, p):
+    """ズームの進み具合 p (0〜1) での期待の Size と Center。組む側 (common.zoom_at) と同じ決め方を、意図して別に書く:
+    進み具合は smoothstep で始めと終わりをゆっくりにし、倍率は等比、画面の真ん中に映る素材の点は映る範囲の幅の変わる割合で動かす。"""
+    s0, s1 = z["size"]
+    (x0, y0), (x1, y1) = z["center"]
+    p = min(max(p, 0.0), 1.0)
+    e = p * p * (3 - 2 * p)
+    s = s0 * (s1 / s0) ** e
+    a, b = 1 / s0, 1 / s1
+    w = e if abs(a - b) < 1e-12 else (a - 1 / s) / (a - b)
+    mid = [(0.5 - (c0 - 0.5) / s0) * (1 - w) + (0.5 - (c1 - 0.5) / s1) * w for c0, c1 in ((x0, x1), (y0, y1))]
+    return s, tuple(0.5 + s * (0.5 - m) for m in mid)
+
+
 def check_zoom(checks, row, comp):
-    """ズーム: つながった Transform の Size を、行の頭・1 フレーム目・寄り終わるフレームの前後で読む (直線で動く前提)。
+    """ズーム: つながった Transform の Size と Center を、行の頭・寄りの途中 (4 分の 1・半分・4 分の 3)・寄り終わるフレームと
+    その次で読み、_zoom_at の期待と比べる。途中を比べるので、Size と Center がずれて範囲が端へ流れる動きも fail になる。
     指すマークを傾ける Transform (PointTilt) はズームではないので外す。"""
     z = row["zoom"]
     if not z:
@@ -582,23 +599,21 @@ def check_zoom(checks, row, comp):
         _c(checks, row["row"], "zoom", "fail", z["frames"], None, "つながった Transform が無い")
         return
     xf, zf = xfs[0], z["frames"]
-    s0, s1 = z["size"]
-    (x0, y0), (x1, y1) = z["center"]
     k = _k(row)
-    got = {t: xf.GetInput("Size", C.comp_frame(t, k)) for t in sorted({0, 1, max(zf - 1, 0), zf, zf + 1})}
-    if None in got.values():
-        _c(checks, row["row"], "zoom_size", "unknown", s1, None, "Size を読めない")
+    cf = C.comp_frame(zf, k)
+    frames = sorted({0, zf // 4, zf // 2, (3 * zf) // 4, zf, zf + 1})
+    want = {t: _zoom_at(z, C.comp_frame(t, k) / cf if cf else 1.0) for t in frames}
+    got_s = {t: xf.GetInput("Size", C.comp_frame(t, k)) for t in frames}
+    if None in got_s.values():
+        _c(checks, row["row"], "zoom_size", "unknown", z["size"][1], None, "Size を読めない")
         return
-    ok = _near(got[0], s0 if zf else s1, TOL_SIZE) and _near(got[zf], s1, TOL_SIZE) and _near(got[zf + 1], s1, TOL_SIZE)
-    if zf > 0 and abs(s1 - s0) > 1e-9:
-        step = abs(s1 - s0) / zf / 4   # 1 フレームで動く量の 4 分の 1 より小さい差は「動いていない」
-        ok = ok and not _near(got[zf - 1], s1, step) and not _near(got[1], s0, step)   # 早く止まらない・遅れて始まらない
+    ok = all(_near(got_s[t], want[t][0], TOL_SIZE) for t in frames)
     _c(checks, row["row"], "zoom_size", "pass" if ok else "fail",
-       {"0": s0 if zf else s1, str(zf): s1, "寄り終わるフレーム": zf}, {str(t): v for t, v in got.items()})
-    c0, c1 = _xy(xf.GetInput("Center", 0)), _xy(xf.GetInput("Center", C.comp_frame(zf, k)))
-    exp0 = (x0, y0) if zf else (x1, y1)
-    ok = all(_near(a, b, TOL_SIZE) for a, b in zip(c0 + c1, exp0 + (x1, y1)))
-    _c(checks, row["row"], "zoom_center", "pass" if ok else "fail", [exp0, (x1, y1)], [c0, c1])
+       {str(t): round(want[t][0], 4) for t in frames}, {str(t): v for t, v in got_s.items()})
+    got_c = {t: _xy(xf.GetInput("Center", C.comp_frame(t, k))) for t in frames}
+    ok = all(_near(a, b, TOL_SIZE) for t in frames for a, b in zip(got_c[t], want[t][1]))
+    _c(checks, row["row"], "zoom_center", "pass" if ok else "fail",
+       {str(t): [round(v, 4) for v in want[t][1]] for t in frames}, {str(t): v for t, v in got_c.items()})
 
 
 def expected_box(m, f):
@@ -916,11 +931,17 @@ def check_focus(checks, row, comp, W, H, prefix=""):
         return
     if not _reached(checks, r, item, over, fo["box"], "FocusDim の出力が MediaOut まで届かない", "FocusDim の出力のつながりを読めない"):
         return
-    used = _among(_targets(area, "Mask"), shade, "FocusShade")
-    if not used:
-        _c(checks, r, item, "unknown" if used is None else "fail", fo["box"], None,
-           "FocusArea のつながりを読めない" if used is None else "FocusArea が FocusShade に効いていない")
+    # ほかの範囲 (extra) があれば FocusArea → FocusArea2 → … とつながり、最後の 1 つが FocusShade に効く
+    chain = [area] + [_find(comp, f"FocusArea{i}") for i in range(2, len(fo.get("extra") or []) + 2)]
+    if None in chain:
+        _c(checks, r, item, "fail", fo["box"], None, "ほかの範囲の部品 (FocusArea2 から) が無い")
         return
+    for a, b, name in zip(chain, chain[1:] + [shade], [f"FocusArea{i}" for i in range(2, len(chain) + 1)] + ["FocusShade"]):
+        used = _among(_targets(a, "Mask"), b, name)
+        if not used:
+            _c(checks, r, item, "unknown" if used is None else "fail", fo["box"], None,
+               "FocusArea のつながりを読めない" if used is None else f"{name} へのつながりが無い (FocusArea から順に {name} へ)")
+            return
     k, n = _k(row), row["frames"]
     m = {"keys": fo["keys"], "box": fo["box"]}
     frames = _box_frames(m, n)
@@ -933,6 +954,16 @@ def check_focus(checks, row, comp, W, H, prefix=""):
         ok = bool(inv) and all(_near(a, b, TOL_PX) for f in got for a, b in zip(got[f], want[f]))
         _c(checks, r, item, "pass" if ok else "fail", want, {"box": got, "invert": inv},
            "範囲の x, y, w, h (タイムラインの画素) と、外側を暗くする (Invert)")
+    for i, (t, box) in enumerate(zip(chain[1:], fo.get("extra") or []), 2):
+        b = _box_at(t, 0, W, H)
+        inv, mode = t.GetInput("Invert", 0), t.GetInput("PaintMode", 0)
+        if b is None or inv is None or mode is None:
+            _c(checks, r, f"{item}_{i}", "unknown", box, None, f"FocusArea{i} の値を読めない")
+            continue
+        ok = bool(inv) and mode == "Multiply" and all(_near(x, y, TOL_PX) for x, y in zip(b, box))
+        _c(checks, r, f"{item}_{i}", "pass" if ok else "fail", {"box": box, "invert": 1, "paint_mode": "Multiply"},
+           {"box": b, "invert": inv, "paint_mode": mode},
+           f"ほかの範囲 {i} の x, y, w, h (タイムラインの画素)、反転、前のマスクへの重ね方 (Multiply)")
     ramp = fo["ramp_frames"]
     zf = ramp[-1][0]   # 暗くなり終わるフレーム (行の頭から。0 は最初から暗い)
     alpha = {t: shade.GetInput("TopLeftAlpha", C.comp_frame(t, k)) for t in sorted({zf, max(n - 1, zf)})}
@@ -950,22 +981,25 @@ def check_focus(checks, row, comp, W, H, prefix=""):
     _c(checks, r, prefix + "focus_time", "unknown" if ok is None else ("pass" if ok else "fail"), ramp, got,
        "暗くなる割合 (行の頭からの書き出しのフレームごと。start から seconds をかけて暗くなる)")
     check_focus_border(checks, row, comp, W, H, m, k, prefix)
+    for i, box in enumerate(fo.get("extra") or [], 2):
+        check_focus_border(checks, row, comp, W, H, {"keys": [], "box": box}, k, prefix, str(i))
 
 
-def check_focus_border(checks, row, comp, W, H, m, k, prefix=""):
+def check_focus_border(checks, row, comp, W, H, m, k, prefix="", sfx=""):
     """focus の枠線 (FocusBorder・FocusBorderOuter・FocusBorderOver): 色、現れ方 (暗くなるのと同じ。書き出しのフレームごと)、
-    外の四角の位置と大きさ (範囲を枠線の幅の半分だけ広げたもの)、出力が MediaOut に届くこと。"""
+    外の四角の位置と大きさ (範囲を枠線の幅の半分だけ広げたもの)、出力が MediaOut に届くこと。
+    sfx はほかの範囲 (extra) の番号 (部品の名前の後ろに付く)。"""
     fo = row["focus"]
     b = fo.get("border")
     if not b:
         return
     r = row["row"]
-    item = prefix + "focus_border"
+    item = prefix + "focus_border" + (f"_{sfx}" if sfx else "")
     if b["rgb"] is None:   # 色が auto で、素材を読めず色を決められない
         _c(checks, r, item, "unknown", {"auto": b.get("auto")}, None, b["auto"]["error"])
         return
-    color, outer, inner, over = (_find(comp, n) for n in ("FocusBorder", "FocusBorderOuter", "FocusBorderInner",
-                                                          "FocusBorderOver"))
+    color, outer, inner, over = (_find(comp, n + sfx) for n in ("FocusBorder", "FocusBorderOuter", "FocusBorderInner",
+                                                                "FocusBorderOver"))
     if not (color and outer and inner and over) or any(_passed(t) for t in (color, outer, inner, over)):
         _c(checks, r, item, "fail", b, None,
            "枠線の部品 (FocusBorder・FocusBorderOuter・FocusBorderInner・FocusBorderOver) が無いか、素通し")
@@ -983,7 +1017,7 @@ def check_focus_border(checks, row, comp, W, H, m, k, prefix=""):
         _c(checks, r, item, "unknown", b, None, "枠線の値を読めない")
         return
     want = _want_boxes(m, frames, k, grow=d)   # 外の四角: 範囲を枠線の幅の半分だけ広げる
-    is_ring = bool(ring[0]) and ring[1] == "Multiply" and _among(ring[2], outer, "FocusBorderOuter")
+    is_ring = bool(ring[0]) and ring[1] == "Multiply" and _among(ring[2], outer, "FocusBorderOuter" + sfx)
     ok = (all(_near(x * 255, y, 1.0) for x, y in zip(rgb, b["rgb"])) and timed and is_ring
           and all(_near(x, y, TOL_PX) for f in frames for x, y in zip(boxes[f], want[f])))
     _c(checks, r, item, "pass" if ok else "fail",
@@ -2167,8 +2201,9 @@ def run(sb, video=None, tl=None, pixel=False, reader=None, tl_note="タイムラ
     report = {"storyboard": sb.get("_path"), "video": video, "timeline": tl.GetName() if tl else None,
               "summary": {s: sum(c["status"] == s for c in checks) for s in ("pass", "fail", "unknown")},
               "checks": checks, "sheet": {"rows": rows, "frames": [{"frame": f, "reason": w} for f, w in frames]},
-              # 構成表の知らない項目 (書き間違い。sb2resolve.py と同じ文)。照らし合わせの判定には入れない
-              "warnings": C.unknown_key_warnings(sb)
+              # 構成表の知らない項目 (書き間違い) と 1 秒あたりの文字数が上限を超えるテロップ (どちらも sb2resolve.py と同じ文)。
+              # 照らし合わせの判定には入れない
+              "warnings": C.unknown_key_warnings(sb) + C.caption_rate_warnings(sb)
               + [f"{c['row']} 行目: 止めたクリップは期待のフレーム {c['expected']['src']} の隣の {c['actual']['src']} を映す"
                  " (Resolve が止められないフレーム。sb2resolve.py の記録の near)" for c in checks if c.get("near")]}
     if color is not None:

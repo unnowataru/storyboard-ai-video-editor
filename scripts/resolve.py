@@ -121,6 +121,47 @@ def row_spans(sb):
     return out
 
 
+# テロップの 1 秒あたりの文字数の上限 (Netflix の日本語字幕のガイドライン「Up to 4 characters per second」)。
+# 数え方も同じガイドラインに合わせる: 全角 1、半角 (英数字・記号・空白・半角カナ) 0.5。改行 (| と \n) は数えない
+CAPTION_CPS_MAX = 4.0
+
+
+def caption_chars(text):
+    """テロップの文字数 (全角 1、半角 0.5。| と改行は数えない)。"""
+    return sum(0 if ch in "|\n" else 1 if unicodedata.east_asian_width(ch) in "WFA" else 0.5 for ch in str(text))
+
+
+def caption_rates(sb):
+    """テロップの続き (続く行に同じ caption が出ている区間。肩テロップの違いは見ない) ごとの、
+    {first, last (行の番号。1 始まり), text, seconds (止めた区間を含む), chars, cps}。テロップの無い行は入れない。"""
+    fps, out = float(sb["fps"]), []
+    for i, (r, (_, n)) in enumerate(zip(sb["rows"], row_spans(sb)), 1):
+        text = r.get("caption")
+        if not text:
+            continue
+        sec = (n + hold_frames(sb, r)) / fps
+        p = out[-1] if out else None
+        if p and p["last"] == i - 1 and p["text"] == text:
+            p["last"], p["seconds"] = i, p["seconds"] + sec
+        else:
+            out.append({"first": i, "last": i, "text": text, "seconds": sec, "chars": caption_chars(text)})
+    for p in out:
+        p["cps"] = p["chars"] / p["seconds"] if p["seconds"] > 0 else float("inf")
+    return out
+
+
+def caption_rate_warnings(sb):
+    """1 秒あたりの文字数が CAPTION_CPS_MAX を超えるテロップの警告 (文の list)。"""
+    out = []
+    for p in caption_rates(sb):
+        if p["cps"] > CAPTION_CPS_MAX + 1e-9:
+            rows = str(p["first"]) if p["first"] == p["last"] else f"{p['first']}〜{p['last']}"
+            head = str(p["text"]).replace("\n", "|").split("|")[0]
+            out.append(f"{rows} 行目: テロップ「{head}…」は {p['chars']:g} 文字を {p['seconds']:.1f} 秒で出す (1 秒 "
+                       f"{p['cps']:.1f} 文字)。上限は 1 秒 {CAPTION_CPS_MAX:g} 文字。文を短くするか、行を長くするか hold で止める")
+    return out
+
+
 def row_clips(sb):
     """構成表の行ごとの、素材のファイル (行の source、無ければ構成表の source)・使う範囲 (秒)・書き出しでの位置と
     フレーム数 (row_spans)・止めて置くフレーム数 (hold_frames)。組む側 (sb2resolve.plan)・照らし合わせ

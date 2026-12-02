@@ -172,8 +172,9 @@ def test_badge_unreadable_is_unknown_and_reappearing_fails(sb, blend, want):
 
 def test_zoom_late_start_fails_and_small_zoom_passes(sb):
     tl = build(sb)
-    late_zoom(lambda t: t or 1)(tl)
+    late_zoom(lambda t: t + 15)(tl)   # 寄りが 15 フレーム遅れて始まる (始めはゆっくりなので、1 フレームの遅れは差にならない)
     assert status(CF.run(sb, None, tl), "zoom_size", 3) == ["fail"]
+    assert status(CF.run(sb, None, tl), "zoom_center", 3) == ["fail"]
     sb["rows"][2]["zoom"] = {"x": 40, "y": 20, "w": 1840, "h": 1035, "seconds": 3}   # 約 1.04 倍へ 90 フレームで寄る
     rep = CF.run(sb, None, build(sb))
     assert status(rep, "zoom_size", 3) == ["pass"]
@@ -610,6 +611,19 @@ def test_focus_border(sb):
     assert run(lambda c: c["FocusBorderOver"].put(Blend=1.0)) == ["fail"]
     assert run(lambda c: c["FocusBorderOuter"].put(PaintMode="Merge")) == ["fail"]
 
+
+
+def test_focus_extra(sb):
+    """focus の extra: ほかの範囲の位置・反転・つながりと枠線が合えば pass。位置が違えば focus_2 が fail、部品が無ければ focus が fail。"""
+    fo = dict(FOCUS, border=True, extra=[{"x": 200, "y": 200, "w": 400, "h": 200}])
+    sb["rows"][0]["focus"] = fo
+    tl = build(sb, K4)
+    rep = CF.run(sb, None, tl)
+    assert [status(rep, k, 1) for k in ("focus", "focus_2", "focus_border", "focus_border_2")] == [["pass"]] * 4
+    tl.items[0].comp["FocusArea2"].put(Width=0.5)
+    assert status(CF.run(sb, None, tl), "focus_2", 1) == ["fail"]
+    tl = build(made(sb, 0, focus=FOCUS), K4)
+    assert status(CF.run(sb, None, tl), "focus", 1) == ["fail"]
 
 CALLOUT = {"src": {"x": 2600, "y": 380, "w": 360, "h": 280}, "dst": {"x": 300, "y": 600, "w": 540}, "start": 1, "in": 0.4}
 
@@ -1065,6 +1079,14 @@ def test_unknown_keys_are_warned_not_judged(sb, tmp_path):
     assert rep["summary"]["fail"] == 0
     cfg = type("Cfg", (), {"out_dir": lambda self, *a: str(tmp_path)})()
     assert " warnings=1 " in CF.write_report(cfg, rep, "w")
+
+
+def test_caption_rate_is_warned_not_judged(sb):
+    """1 秒あたりの文字数が上限 (1 秒 4 文字) を超えるテロップは、sb2resolve.py と同じ文で warnings に出す。判定には入れない。"""
+    sb["rows"][0]["caption"] = "あいうえおかきくけこさし|すせそたちつてとなにぬね"   # 24 文字を 5 秒で出す
+    rep = CF.run(sb, None, build(sb))
+    assert C.caption_rate_warnings(sb) and [w for w in rep["warnings"] if "1 秒 4 文字" in w] == C.caption_rate_warnings(sb)
+    assert rep["summary"]["fail"] == 0
 
 
 def test_each_frame_with_no_frames_does_not_build_the_index(tmp_path):

@@ -237,8 +237,8 @@ def test_storyboard_problems_stop_before_build(tmp_path, monkeypatch):
 
 
 def ffmpeg_expr_value(e, it):
-    """sb2ffmpeg の式 (if・lte・floor・round と四則だけ) を Python で計算する。FFmpeg の round は 0.5 を 0 から遠い方へ丸める。"""
-    env = {"_if": lambda c, a, b: a if c else b, "lte": lambda a, b: a <= b, "floor": math.floor,
+    """sb2ffmpeg の式 (if・lte・gt・floor・round と四則だけ) を Python で計算する。FFmpeg の round は 0.5 を 0 から遠い方へ丸める。"""
+    env = {"_if": lambda c, a, b: a if c else b, "lte": lambda a, b: a <= b, "gt": lambda a, b: a > b, "floor": math.floor,
            "round": lambda x: math.floor(abs(x) + 0.5) * (1 if x >= 0 else -1), "it": it}
     return eval(e.replace("if(", "_if("), {"__builtins__": {}}, env)
 
@@ -251,6 +251,15 @@ def test_zoom_expr_matches_value_at_and_comp_frame(tmp_path, pct):
     clip = D.Clip({"start": 0, "end": 120, "speed": pct, "fusion": None},
                   {"timeline": {"width": 64, "height": 36, "fps": 30.0}}, float(LOOK["fusion_text_scale"]), str(tmp_path), [])
     e = clip.expr(keys)
+    # ズームのキーは合成のフレームごと。区間を二分して選ぶので、if の入れ子はキーの数の log の深さ (1 列だと 120 段)
+    many = [[f, 1.0 + f * f / 1e4] for f in range(0, 121)]
+    em = clip.expr(many)
+    depth = d = 0
+    for ch in em:
+        d += (ch == "(") - (ch == ")")
+        depth = max(depth, d)
+    assert depth <= 20
+    assert ffmpeg_expr_value(em, 60 / 30.0) == pytest.approx(C.value_at(many, C.comp_frame(60, pct / 100)), abs=1e-9)
     for n in range(120):
         want = C.value_at(keys, C.comp_frame(n, pct / 100))
         assert ffmpeg_expr_value(e, n / 30.0) == pytest.approx(want, abs=1e-9), (pct, n)
@@ -316,11 +325,13 @@ def test_overlay_images_are_read_once(tmp_path, monkeypatch):
     ok, lines, spec = F.build(sb, rows, {r["source"]: {"width": 1920, "height": 1080, "fps": 30.0,
                                                                  "duration": 40.0} for r in rows}, "t")
     calls = []
-    monkeypatch.setattr(D.C, "run_tool", lambda name, args: calls.append(args))
+    # フィルターはファイルで渡し、書いた後に消すので、呼ばれた時点で読む
+    monkeypatch.setattr(D.C, "run_tool", lambda name, args: calls.append(
+        args + [open(args[args.index("-/filter_complex") + 1], encoding="utf-8").read()]))
     for c in spec["clips"]:
         D.Clip(c, spec, float(LOOK["fusion_text_scale"]), str(tmp_path), []).render(spec["media"], str(tmp_path / "x.mp4"))
     assert calls and all("-loop" not in a for a in calls)
-    graphs = [a[a.index("-filter_complex") + 1] for a in calls]
+    graphs = [a[-1] for a in calls]
     assert all("overlay=eof_action=repeat" in g for g in graphs if "overlay" in g)
     held = [g for g, c in zip(graphs, spec["clips"]) if c["speed"] == 0]
     assert held and all(g.index("scale=") < g.index("loop=") for g in held)
@@ -413,7 +424,9 @@ def test_thread_options_go_to_input_filter_and_output(tmp_path, monkeypatch):
     ok, lines, spec = F.build(sb, rows, {r["source"]: {"width": 1920, "height": 1080, "fps": 30.0,
                                                                  "duration": 40.0} for r in rows}, "t")
     calls = []
-    monkeypatch.setattr(D.C, "run_tool", lambda name, args: calls.append(args))
+    # フィルターはファイルで渡し、書いた後に消すので、呼ばれた時点で読む
+    monkeypatch.setattr(D.C, "run_tool", lambda name, args: calls.append(
+        args + [open(args[args.index("-/filter_complex") + 1], encoding="utf-8").read()]))
     c = spec["clips"][0]
     D.Clip(c, spec, float(LOOK["fusion_text_scale"]), str(tmp_path), [], D.parse_threads("3,1,2")).render(spec["media"], "o.mp4")
     D.Clip(c, spec, float(LOOK["fusion_text_scale"]), str(tmp_path), []).render(spec["media"], "o.mp4")
@@ -421,7 +434,7 @@ def test_thread_options_go_to_input_filter_and_output(tmp_path, monkeypatch):
     src = a.index(spec["media"][c["media"]]["path"]) - 1
     assert a[a.index("-threads") + 1] == "3" and a.index("-threads") < src
     assert a[a.index("-filter_complex_threads") + 1] == "1"
-    assert a[-3:] == ["-threads", "2", "o.mp4"]
+    assert a[-4:-1] == ["-threads", "2", "o.mp4"]   # 最後はテストが足したフィルターの中身
     assert "-threads" not in plain and "-filter_complex_threads" not in plain
 
 

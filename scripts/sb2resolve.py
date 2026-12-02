@@ -159,9 +159,10 @@ def row_values(sb, rows, sizes, font_file, reader=None):
     --render は書き出さず、--render-anyway の仮組みはその色で書き出す)、しきい値に近ければ警告。
     値を作れない行 (callout の自動の置き場所に空きが無いなど) は誤りにし、値は部品の無い値 (common.empty_values。error に理由) にする。
     reader は素材のフレームを読む関数の差し替え (テスト用)。
-    構成表と config/local.json の storyboard に知らない項目 (書き間違い) があれば警告する (common.unknown_keys)。"""
+    構成表と config/local.json の storyboard に知らない項目 (書き間違い) があれば警告する (common.unknown_keys)。
+    1 秒あたりの文字数が上限を超えるテロップも警告する (common.caption_rate_warnings)。"""
     vals, errs = [], []
-    warns = C.unknown_key_warnings(sb)
+    warns = C.unknown_key_warnings(sb) + C.caption_rate_warnings(sb)
     for p, row in zip(rows, sb["rows"]):
         size = sizes.get(p["source"]) or (None, None)
         row, auto = C.with_auto_border(sb, row, p["source"], p["frames"], p["pct"] / 100, reader)

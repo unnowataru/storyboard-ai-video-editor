@@ -677,7 +677,11 @@ def test_hold_layout_and_values():
     assert HV["masks"][0]["keys"] == [] and HV["masks"][0]["center"][0] == pytest.approx((200 * 59 / 60 + 5) / 1920)
     # 現れる動きは行の頭からの時刻のまま止めた区間へ続く: 暗くなるのは半分から、残りの 60 フレームで 1 へ
     assert HV["focus"]["ramp"] == [(0, pytest.approx(0.5)), (60, 1.0)]
-    assert HV["zoom"]["size"] == (pytest.approx(1.5), pytest.approx(2.0)) and HV["zoom"]["comp_frames"] == 60
+    # 寄るのは行と同じ始めと終わりのまま、進み具合の半分から残りの 60 フレームで寄り終わる (合成のフレームごとのキー)
+    assert HV["zoom"]["size"] == V["zoom"]["size"] and HV["zoom"]["progress"] == (0.5, 1.0) and HV["zoom"]["comp_frames"] == 60
+    zk = C.zoom_keys(HV["zoom"])
+    assert len(zk) == 61 and zk[0][1] == pytest.approx(C.zoom_at(V["zoom"], 0.5)[0]) and zk[-1][1] == pytest.approx(2.0)
+    assert C.zoom_at(V["zoom"], 0.5)[0] == pytest.approx(2 ** 0.5)   # 倍率は等比: 1 倍と 2 倍の真ん中は √2 倍
     it = Item()
     C.build_fusion(it, HV)
     assert "Center" not in it.comp["Mask1"].links           # 止めたクリップのマスクは動かない
@@ -838,6 +842,27 @@ def test_focus_border_ring():
     assert it.comp["FocusBorderOver"].links["Blend"].keys == {0: pytest.approx(0.5), 30: 1.0}
 
 
+
+
+def test_focus_extra_ranges():
+    """focus の extra: 反転した四角を前のマスクに Multiply で重ね (FocusArea → FocusArea2 → FocusShade)、範囲ごとに枠線の輪を作る。"""
+    row = {"focus": {"x": 800, "y": 300, "w": 600, "h": 400, "dim": 0.25, "seconds": 0.5, "border": True,
+                     "extra": [{"x": 100, "y": 100, "w": 200, "h": 100}]}}
+    v = C.scene_values(LOOK, row)
+    assert v["focus"]["extra"][0]["width"] == pytest.approx(200 / 1920)
+    it = Item()
+    C.build_fusion(it, v)
+    comp = it.comp
+    a2 = comp["FocusArea2"]
+    assert a2.EffectMask is comp["FocusArea"] and a2.inputs["Invert"] == 1 and a2.inputs["PaintMode"] == "Multiply"
+    assert comp["FocusShade"].EffectMask is a2
+    c = a2.inputs["Center"]
+    assert (c[1], c[2]) == pytest.approx(((100 + 100) / 1920, 1 - (100 + 50) / 1080))
+    o2 = comp["FocusBorderOuter2"]
+    assert o2.inputs["Width"] == pytest.approx((200 + LOOK["focus_border"]["width"]) / 1920)
+    assert comp["FocusBorderOver2"].Background is comp["FocusBorderOver"]
+    assert C.focus_problems(dict(row["focus"], extra=[{"x": 0, "y": 0, "w": 0, "h": 1}]))
+    assert not C.focus_problems(row["focus"])
 
 # ---------- callout ----------
 def test_callout_values_and_fusion():

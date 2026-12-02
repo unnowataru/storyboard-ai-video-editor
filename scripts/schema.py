@@ -52,7 +52,13 @@ AUTO_COLOR = "auto"   # 枠線の色を素材の明るさで決めることを�
 
 def focus_problems(f):
     """構成表の focus (周りを暗くする) の書式の誤り (文の list)。範囲と keys はマスクと同じルール。"""
-    out = [x for x in mask_problems({k: v for k, v in f.items() if k not in ("type", "shape", "border")})]
+    out = [x for x in mask_problems({k: v for k, v in f.items() if k not in ("type", "shape", "border", "extra")})]
+    ex = f.get("extra")
+    if ex is not None:   # 同時に明るく残すほかの範囲 (動かない四角。現れ方・濃さ・枠線は focus と同じ)
+        if not isinstance(ex, list) or not all(isinstance(b, dict) for b in ex):
+            out.append("extra は {x, y, w, h} の list")
+        elif any(mask_problems({k: b.get(k) for k in "xywh"}) for b in ex):
+            out.append("extra の x y w h は数で、w と h は 0 より大きい")
     b = f.get("border")
     if b is not None and b is not True:
         if not isinstance(b, dict):
@@ -202,7 +208,7 @@ ROW_KEYS = {
     "caption": None, "caption_style": None, "badge": None,
     "masks": MASK_KEYS,
     "zoom": {**_BOX, "seconds": None, "direction": None},
-    "focus": {**_BOX, "dim": None, "feather": None, "start": None, "seconds": None, "keys": _MOVES,
+    "focus": {**_BOX, "dim": None, "feather": None, "start": None, "seconds": None, "keys": _MOVES, "extra": _BOX,
               "border": dict.fromkeys(("color", "width", "radius", "glow", "glow_blur"))},
     "hold": {"seconds": None, "at": None},
     "point": dict.fromkeys(("x", "y", "from", "tilt", "style", "size", "color")), "side": None,

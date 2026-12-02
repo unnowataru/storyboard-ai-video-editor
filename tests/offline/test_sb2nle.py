@@ -110,6 +110,18 @@ def test_fcpxml_zoom_in_source_pixels(out):
     assert any("ズーム範囲 640x360" in w for w in sb2nle.warnings_of(sb4, rows4))   # 警告は直した後の値で出す
 
 
+def test_caption_rate_warning(out):
+    """1 秒あたりの文字数が上限 (1 秒 4 文字) を超えるテロップは、sb2resolve.py と同じ文で警告する。変換は止めない。"""
+    sbj = json.loads(open(TRIAL, encoding="utf-8").read())
+    sbj["rows"][0]["caption"] = "あいうえおかきくけこさし|すせそたちつてとなにぬね"   # 24 文字を 5 秒で出す
+    p = out / "fast.json"
+    p.write_text(json.dumps(sbj, ensure_ascii=False), encoding="utf-8")
+    sb, rows, _, paths = sb2nle.convert(str(p), out / "fast", str(out / "trial.mp4"), probe_fn=lambda p: (1920, 1080, 40.0))
+    rate = [w for w in sb2nle.warnings_of(sb, rows) if "1 秒 4 文字" in w]
+    assert rate == C.caption_rate_warnings(sb) and rate[0].startswith("1 行目:")
+    assert os.path.exists(paths["fcpxml"])
+
+
 def test_otio(out):
     _, _, _, paths = convert(out)
     j = json.loads(paths["otio"].read_text(encoding="utf-8"))

@@ -91,13 +91,10 @@ def hold_values(values, moment, n):
     z = values["zoom"]
     if z:
         f = z["frames"]
-        if f > n:   # 止めた区間に入っても寄り続ける
-            u = n / f
-            v = {k: _lerp(z[k][0], z[k][1], u) for k in ("size", "x", "y")}
-            out["zoom"] = dict(z, size=(v["size"], z["size"][1]), x=(v["x"], z["x"][1]), y=(v["y"], z["y"][1]),
-                               frames=f - n, comp_frames=f - n)
+        if f > n:   # 止めた区間に入っても寄り続ける。始めと終わりは行と同じで、進み具合 (progress) の続きから動かす
+            out["zoom"] = dict(z, progress=(n / f, 1.0), frames=f - n, comp_frames=f - n)
         else:
-            out["zoom"] = dict(z, size=(z["size"][1],) * 2, x=(z["x"][1],) * 2, y=(z["y"][1],) * 2, frames=0, comp_frames=1)
+            out["zoom"] = dict(z, progress=(1.0, 1.0), frames=0, comp_frames=1)
     co = values.get("callout")
     if co:
         out["callout"] = dict(co, ramp=shift_keys(co["ramp_frames"], n), ramp_frames=shift_keys(co["ramp_frames"], n))
@@ -177,6 +174,39 @@ def zoom_geometry(z, W, H):
     返す値は {"scale", "center": (cx, cy)}。Resolve に組む側 (scene_values) と FCPXML (sb2nle.fcpxml) が同じ決め方を使う。
     check_final.py は意図して自分で同じ式を計算する (組む側の誤りを同じように持たないため)。"""
     return {"scale": min(W / z["w"], H / z["h"]), "center": (z["x"] + z["w"] / 2, z["y"] + z["h"] / 2)}
+
+
+def zoom_ease(p):
+    """ズームの進み具合 p (0〜1) を、始めと終わりをゆっくりにした割合にする (smoothstep)。"""
+    return p * p * (3 - 2 * p)
+
+
+def zoom_at(z, p):
+    """ズーム z (scene_values の zoom) の進み具合 p (0〜1) での Transform の Size と Center (x, y)。
+
+    倍率は等比で変える (同じ時間で同じ割合だけ寄るので、寄る速さが一定に見える)。画面に映る範囲の中心は、
+    映る範囲の幅 (0.5 / 倍率) が変わる割合と同じ割合で始めから終わりへ動かす。こうすると注目する範囲は画面の端へ流れず、
+    映る範囲の中に入ったまま大きくなる。Size と Center を別々の折れ線で補間すると、2 つのずれで範囲が端へ流れてから戻る。"""
+    (s0, s1), (x0, x1), (y0, y1) = z["size"], z["x"], z["y"]
+    e = zoom_ease(min(max(p, 0.0), 1.0))
+    s = s0 * (s1 / s0) ** e
+    h0, h1, h = 0.5 / s0, 0.5 / s1, 0.5 / s
+    w = e if abs(h0 - h1) < 1e-12 else (h0 - h) / (h0 - h1)
+    center = []
+    for c0, c1 in ((x0, x1), (y0, y1)):
+        v0, v1 = 0.5 - (c0 - 0.5) / s0, 0.5 - (c1 - 0.5) / s1   # 画面の真ん中に映る素材の点 (0〜1)
+        center.append(0.5 + s * (0.5 - (v0 + (v1 - v0) * w)))
+    return s, tuple(center)
+
+
+def zoom_keys(z):
+    """ズームのキー [(合成の時刻, Size, (x, y))]。合成のフレームごとに置く (Fusion の補間に頼らない)。
+    z の progress (既定 (0, 1)) は、この区間で動かす進み具合の範囲 (止めたクリップは行の続きから)。"""
+    p0, p1 = z.get("progress", (0.0, 1.0))
+    n = z["comp_frames"]
+    if n <= 0 or p0 == p1:
+        return [(0, *zoom_at(z, p1))]
+    return [(i, *zoom_at(z, p0 + (p1 - p0) * i / n)) for i in range(n + 1)]
 
 
 def _box01(b, W, H):
@@ -380,7 +410,9 @@ def scene_values(look, row, font_file=None, badge=None, source_size=None, speed=
                         # 境目のぼかし (素材の画素) をタイムラインの画素に直し、画面の幅を 1 とした値にする (Fusion の SoftEdge)
                         "soft": float(f["feather"]) * k / W,
                         "keys": [dict(v, frame=fr, comp=comp_frame(fr, speed)) for fr, v in sorted(keys.items())],
-                        "border": None, "ramp": [(comp_frame(fr, speed), u) for fr, u in ramp], "ramp_frames": ramp}
+                        "border": None, "ramp": [(comp_frame(fr, speed), u) for fr, u in ramp], "ramp_frames": ramp,
+                        # 同時に明るく残すほかの範囲 (動かない四角)
+                        "extra": [_box01(source_to_timeline(dict(b), sw, sh, look), W, H) for b in f.get("extra") or []]}
         if f.get("border"):
             # 枠線の幅と角の丸みは、書き出しの画面の画素 (ズームの前の大きさ。寄せるとその倍率で太くなる)
             b = dict(look["focus_border"]) | (f["border"] if isinstance(f["border"], dict) else {})
@@ -514,6 +546,15 @@ def _focus(comp, f, src):
     mk = _animate_rect(comp, _named(comp.AddTool("RectangleMask", -32768, -32768), "FocusArea"), f)
     mk.SetInput("Invert", 1)
     mk.SetInput("SoftEdge", f["soft"])
+    # ほかの範囲 (extra): 反転した四角を前のマスクに PaintMode Multiply で重ねる (どの範囲の外でもある所だけ暗くなる)
+    for n, b in enumerate(f.get("extra") or [], 2):
+        e = _named(comp.AddTool("RectangleMask", -32768, -32768), f"FocusArea{n}")
+        set_rect(e, b["center"], b["width"], b["height"])
+        e.SetInput("Invert", 1)
+        e.SetInput("SoftEdge", f["soft"])
+        e.EffectMask = mk.Mask
+        e.SetInput("PaintMode", "Multiply")
+        mk = e
     bg = set_fill(_named(comp.AddTool("Background", -32768, -32768), "FocusShade"), (0.0, 0.0, 0.0))
     _ramp(comp, bg, "TopLeftAlpha", f["ramp"], 1.0 - f["dim"])
     bg.EffectMask = mk.Mask
@@ -531,21 +572,30 @@ def _ring_box(c, w, h, d, W, H, radius_px):
 
 
 def _focus_border(comp, f, src):
-    """focus の範囲の枠線。外の四角のマスク (FocusBorderOuter) から内の四角 (FocusBorderInner、反転) を
+    """focus の範囲の枠線。範囲ごとに _focus_ring で輪を作って重ねる (ほかの範囲 extra は 2 番から名前に番号を付ける)。"""
+    src = _focus_ring(comp, f, f, src, "")
+    for n, b in enumerate(f.get("extra") or [], 2):
+        src = _focus_ring(comp, f, dict(b, keys=[]), src, str(n))
+    return src
+
+
+def _focus_ring(comp, f, box, src, sfx):
+    """範囲 box の枠線。外の四角のマスク (FocusBorderOuter) から内の四角 (FocusBorderInner、反転) を
     PaintMode Multiply で抜いた輪で、色 (FocusBorder) を切って重ねる (FocusBorderOver)。glow なら、ぼかした同じ色
     (FocusBorderGlow) を下に重ねる (FocusGlowOver)。暗くなるのと同じ時間で、2 つの Merge の Blend で現れる
     (単色の不透明度を動かしても、色には不透明度が掛からないので現れ方にならない)。ズームの前なので一緒に動く。
     輪の作り方は 21.1.1 の実機で確認した (内のマスクを反転して外のマスクの EffectMask につなぎ、外の PaintMode を Multiply)。
+    部品の名前の後ろに sfx を付ける (ほかの範囲の番号)。
     """
     b = f["border"]
     W, H, d = b["W"], b["H"], b["width_px"] / 2
-    outer = _named(comp.AddTool("RectangleMask", -32768, -32768), "FocusBorderOuter")
-    inner = _named(comp.AddTool("RectangleMask", -32768, -32768), "FocusBorderInner")
+    outer = _named(comp.AddTool("RectangleMask", -32768, -32768), "FocusBorderOuter" + sfx)
+    inner = _named(comp.AddTool("RectangleMask", -32768, -32768), "FocusBorderInner" + sfx)
     for m, sign in ((outer, 1), (inner, -1)):
         boxes = ([(k["comp"], _ring_box(k["center"], k["width"], k["height"], sign * d, W, H, b["radius_px"]))
-                  for k in f["keys"]] if f["keys"] else
-                 [(None, _ring_box(f["center"], f["width"], f["height"], sign * d, W, H, b["radius_px"]))])
-        if f["keys"]:
+                  for k in box["keys"]] if box["keys"] else
+                 [(None, _ring_box(box["center"], box["width"], box["height"], sign * d, W, H, b["radius_px"]))])
+        if box["keys"]:
             _animate_center(comp, m, [(t, x[0]) for t, x in boxes])
             _animate(comp, m, "Width", [(t, x[1]) for t, x in boxes])
             _animate(comp, m, "Height", [(t, x[2]) for t, x in boxes])
@@ -559,18 +609,18 @@ def _focus_border(comp, f, src):
     outer.EffectMask = inner.Mask
     outer.SetInput("PaintMode", "Multiply")
     # 色に不透明度は掛からないので不透明 (rgba01 は A が無ければ 1.0)。現れ方は下の Merge の Blend で付ける
-    color = set_fill(_named(comp.AddTool("Background", -32768, -32768), "FocusBorder"), rgba01(b["rgb"]))
+    color = set_fill(_named(comp.AddTool("Background", -32768, -32768), "FocusBorder" + sfx), rgba01(b["rgb"]))
     color.EffectMask = outer.Mask
     if b["glow"]:
-        glow = _named(comp.AddTool("Blur", -32768, -32768), "FocusBorderGlow")
+        glow = _named(comp.AddTool("Blur", -32768, -32768), "FocusBorderGlow" + sfx)
         glow.Input = color.Output
         glow.SetInput("XBlurSize", b["glow_blur"])
-        gm = _named(comp.AddTool("Merge", -32768, -32768), "FocusGlowOver")
+        gm = _named(comp.AddTool("Merge", -32768, -32768), "FocusGlowOver" + sfx)
         gm.Background = src
         gm.Foreground = glow.Output
         _ramp(comp, gm, "Blend", f["ramp"], 1.0)
         src = gm.Output
-    mg = _named(comp.AddTool("Merge", -32768, -32768), "FocusBorderOver")
+    mg = _named(comp.AddTool("Merge", -32768, -32768), "FocusBorderOver" + sfx)
     mg.Background = src
     mg.Foreground = color.Output
     _ramp(comp, mg, "Blend", f["ramp"], 1.0)
@@ -670,9 +720,9 @@ def _zoom(comp, z, src):
     # 拡大の補間。Resolve の既定の Linear は拡大するとぼけるので、config の zoom.filter_method (既定 Lanczos) を入れる
     xf.SetInput("FilterMethod", z["filter"])
     # 構成表の zoom.direction が "out" なら、ズーム範囲から全体へ引く (scene_values が始めと終わりを入れ替える)
-    zf = z["comp_frames"]
-    _animate(comp, xf, "Size", [(0, z["size"][0]), (zf, z["size"][1])])
-    _animate_center(comp, xf, [(0, (z["x"][0], z["y"][0])), (zf, (z["x"][1], z["y"][1]))])
+    keys = zoom_keys(z)
+    _animate(comp, xf, "Size", [(f, sz) for f, sz, _ in keys])
+    _animate_center(comp, xf, [(f, c) for f, _, c in keys])
     return xf.Output
 
 

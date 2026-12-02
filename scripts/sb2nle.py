@@ -62,7 +62,8 @@ def note_of(r):
     if r["focus"]:
         f = r["focus"]
         parts.append("周りを暗くする x={x} y={y} w={w} h={h}".format(**{k: f[k] for k in "xywh"})
-                     + (f" dim={f['dim']}" if "dim" in f else ""))
+                     + (f" dim={f['dim']}" if "dim" in f else "")
+                     + "".join(" ほか x={x} y={y} w={w} h={h}".format(**b) for b in f.get("extra") or []))
     if r["zoom"]:
         z = r["zoom"]
         parts.append(f"ズーム x={z['x']} y={z['y']} w={z['w']} h={z['h']} {z.get('seconds', 0)}秒"
@@ -71,10 +72,10 @@ def note_of(r):
 
 
 def warnings_of(sb, rows):
-    """構成表の知らない項目 (sb2resolve.py と同じ文) と、セーフエリア (config の safe_area) に収まらないテロップとズームの警告。
-    自動では直さない。"""
+    """構成表の知らない項目と 1 秒あたりの文字数が上限を超えるテロップ (どちらも sb2resolve.py と同じ文)、
+    セーフエリア (config の safe_area) に収まらないテロップとズームの警告。自動では直さない。"""
     font_file = C.caption_font(sb)
-    out = C.unknown_key_warnings(sb)
+    out = C.unknown_key_warnings(sb) + C.caption_rate_warnings(sb)
     for r in rows:
         if r["caption"]:
             out += [f"row{r['i'] + 1}: {w}" for w in C.fit_caption(sb, r["caption"], font_file)["warnings"]]

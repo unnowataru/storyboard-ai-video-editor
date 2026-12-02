@@ -440,7 +440,10 @@
         "h": 1200,
         "seconds": 0
       },
-      "caption_style": "closing"
+      "caption_style": "closing",
+      "hold": {
+        "seconds": 1.5
+      }
     }
   ]
 }

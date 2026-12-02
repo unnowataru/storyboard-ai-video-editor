@@ -72,11 +72,21 @@ class Clip:
         Python でフレームごとに値を出して渡さないのは、長いクリップでフレーム数ぶんの値を FFmpeg に渡すことになるため"""
         T = f"floor(round(it*{self.fps:.17g})*{self.k:.17g}+1e-6)"
         pts = [(float(t), float(v)) for t, v in keys]
-        e = f"{pts[-1][1]:.17g}"
-        for (t0, v0), (t1, v1) in reversed(list(zip(pts, pts[1:]))):
-            if t1 > t0:   # value_at と同じく、時刻が同じキーの間は補間しない
-                e = f"if(lte({T},{t1:.17g}),{v0:.17g}+({v1 - v0:.17g})*({T}-{t0:.17g})/{t1 - t0:.17g},{e})"
-        return f"if(lte({T},{pts[0][0]:.17g}),{pts[0][1]:.17g},{e})"
+        # value_at と同じく、時刻が同じキーの間は補間しない (同じ時刻なら後のキーの値)
+        segs = [(t0, v0, t1, v1) for (t0, v0), (t1, v1) in zip(pts, pts[1:]) if t1 > t0]
+        if not segs:
+            return f"{pts[-1][1]:.17g}"
+
+        def tree(ss):
+            # 区間を二分して選ぶ (if の入れ子の深さをキーの数の log にする。ズームのキーは合成のフレームごとにあり、
+            # 1 列に入れ子にすると FFmpeg が式を組めない)
+            if len(ss) == 1:
+                t0, v0, t1, v1 = ss[0]
+                return f"{v0:.17g}+({v1 - v0:.17g})*({T}-{t0:.17g})/{t1 - t0:.17g}"
+            m = len(ss) // 2
+            return f"if(lte({T},{ss[m][0]:.17g}),{tree(ss[:m])},{tree(ss[m:])})"
+        return (f"if(lte({T},{segs[0][0]:.17g}),{pts[0][1]:.17g},"
+                f"if(gt({T},{segs[-1][2]:.17g}),{pts[-1][1]:.17g},{tree(segs)}))")
 
     def still(self, tool, name, default):
         """動く値は最後の値で描く (動きは描かない)。"""
@@ -280,8 +290,16 @@ class Clip:
         dec, mid, enc = (([], [], []) if t is None else
                          (["-threads", str(t["decode"])], ["-filter_complex_threads", str(t["filter"])],
                           ["-threads", str(t["encode"])]))
-        C.run_tool("ffmpeg", dec + src + pngs + mid + ["-filter_complex", g, "-map", "[out]", "-an", "-r", f"{self.fps:g}"]
-                   + X264 + enc + [out])
+        # フィルターはファイルで渡す (-/filter_complex、FFmpeg 7 以降)。ズームのキーは合成のフレームごとにあり、
+        # 式をコマンドラインに入れると Windows の長さの上限 (32767 文字) を超える
+        fd, script = tempfile.mkstemp(suffix=".ffgraph", dir=os.path.dirname(os.path.abspath(out)))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(g)
+            C.run_tool("ffmpeg", dec + src + pngs + mid + ["-/filter_complex", script, "-map", "[out]", "-an",
+                                                           "-r", f"{self.fps:g}"] + X264 + enc + [out])
+        finally:
+            os.remove(script)
 
 
 def parse_threads(text):

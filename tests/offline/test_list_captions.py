@@ -79,14 +79,54 @@ def test_caption_rows_times_and_lines():
 def test_markdown_merges_same_consecutive_captions():
     md = L.to_markdown(L.merge_same(L.caption_rows(SB))).split("\n")
     assert md == [
-        "| 行 | 時刻 | 肩テロップ | 1 行目 | 2 行目 |",
-        "|---|---|---|---|---|",
-        "| 1 | 0:00.0 | 人間の作業 | 設定画面を開く | 人が値を入力する |",
-        "| 2 | 0:04.0 | 13倍速 | 処理が進む |  |",
-        "| 4〜5 | 0:10.0 |  | 結果を確認する |  |",
-        "| 6 | 0:19.0 | (接頭辞だけ) | 結果を確認する |  |",   # 肩テロップが違えばまとめない
-        "| 7 | 0:23.0 | (結び) | 一覧が | そろう / 続きの行 |",
+        "| 行 | 時刻 | 肩テロップ | 1 行目 | 2 行目 | 文字/秒 |",
+        "|---|---|---|---|---|---|",
+        "| 1 | 0:00.0 | 人間の作業 | 設定画面を開く | 人が値を入力する | 3.8 |",
+        "| 2 | 0:04.0 | 13倍速 | 処理が進む |  | 2.5 |",
+        # 文字/秒 は肩テロップが違っても同じテロップが続く区間 (4〜6 行目、止めた 1 秒を含む 13 秒) で数える
+        "| 4〜5 | 0:10.0 |  | 結果を確認する |  | 0.5 |",
+        "| 6 | 0:19.0 | (接頭辞だけ) | 結果を確認する |  | 0.5 |",   # 肩テロップが違えばまとめない
+        "| 7 | 0:23.0 | (結び) | 一覧が | そろう / 続きの行 | 2.5 |",
     ]
+
+
+# ---------- 1 秒あたりの文字数 ----------
+def test_caption_chars_counts_half_width_as_half():
+    """全角 1、半角 (英数字・記号・空白) 0.5、| と改行は数えない (Netflix の日本語字幕のガイドラインの数え方)。"""
+    assert C.caption_chars("Vault に|ログイン") == 8.0
+    assert C.caption_chars("1 回の更新\n届いた") == 8.0
+    assert C.caption_chars("「注文の変更」") == 7
+
+
+def test_caption_rates_merge_same_text_and_include_hold():
+    groups = C.caption_rates(SB)
+    assert [(g["first"], g["last"]) for g in groups] == [(1, 1), (2, 2), (4, 6), (7, 7)]
+    assert groups[2]["seconds"] == 13 and groups[2]["chars"] == 7
+
+
+def test_caption_rate_warning_over_limit_with_row_number(tmp_path):
+    """上限 (1 秒 4 文字) を超えれば行の番号付きの警告。誤りにはしない。hold で止めた区間も表示時間に入る。"""
+    src = tmp_path / "rec.mp4"
+    src.write_bytes(b"")
+    text = "あいうえおかきくけこ|さしすせそたちつてと"   # 20 文字
+    rows = [{"start": 0, "end": 4, "caption": text},                            # 4 秒: 1 秒 5 文字
+            {"start": 4, "end": 8, "caption": "別の文"},
+            {"start": 8, "end": 12, "caption": text, "hold": {"seconds": 1}}]   # 5 秒: 1 秒 4 文字
+    sb = dict(LOOK, source=str(src), output=str(tmp_path / "o.mp4"), seconds_per_row="source", rows=rows)
+    assert [w.split(":")[0] for w in C.caption_rate_warnings(sb)] == ["1 行目"]
+    _, warns, errs = S.row_values(sb, S.plan(sb), {str(src): (1920, 1080)}, None)
+    assert [w for w in warns if "文字を" in w] == [
+        "1 行目: テロップ「あいうえおかきくけこ…」は 20 文字を 4.0 秒で出す (1 秒 5.0 文字)。上限は 1 秒 4 文字。"
+        "文を短くするか、行を長くするか hold で止める"]
+    assert errs == []
+
+
+def test_examples_keep_caption_rate_limit():
+    """見本の構成表のテロップは 1 秒 4 文字以内 (docs/storyboard.md のテロップの量)。"""
+    for name in ("sample1-storyboard.json", "sample2-storyboard.json"):
+        sb = C._read_json(os.path.join(C.REPO, "examples", name))
+        look, _ = C.config().storyboard_values(sb)   # fps と seconds_per_row の既定を重ねる (list_captions と同じ)
+        assert C.caption_rate_warnings({**look, "rows": sb["rows"]}) == [], name
 
 
 def test_list_captions_cli_uses_config_defaults(tmp_path):
@@ -98,7 +138,7 @@ def test_list_captions_cli_uses_config_defaults(tmp_path):
                        capture_output=True, text=True, encoding="utf-8", check=True)
     per = C.config().storyboard_values()[0]["seconds_per_row"]
     lines = r.stdout.strip().split("\n")
-    assert lines[2] == "| 1 | 0:00.0 |  | a |  |"
+    assert lines[2].startswith("| 1 | 0:00.0 |  | a |  | ")
     if isinstance(per, (int, float)):
-        assert lines[3] == f"| 2 | {C.sec_to_mss(per)} |  | b |  |"
+        assert lines[3].startswith(f"| 2 | {C.sec_to_mss(per)} |  | b |  | ")
     assert L._cell("a|b") == "a\\|b"
